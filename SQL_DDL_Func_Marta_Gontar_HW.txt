@@ -1,36 +1,30 @@
-SQL_DDL_Func_Name_Surname_HW - TASK 6
-======================================
 
 
-### Task 6 – Analysis of the existing dvd_rental functions
-
-> Based on the standard dvdrental function code. Compare with your copy using \sf <function> before submitting.
-
+### Task 6 - Analysis of the existing dvd_rental functions
 
 === 1. What each function does
 
-inventory_in_stock(p_inventory_id) → boolean
+inventory_in_stock(p_inventory_id) -> boolean
 1. SELECT count(*) FROM rental WHERE inventory_id = p_inventory_id. If it is 0 the copy was never rented, so it returns TRUE.
 2. Otherwise it counts rentals of this copy with return_date IS NULL. If the count is > 0 the copy is out (FALSE), else TRUE.
 
-film_in_stock(p_film_id, p_store_id, OUT p_film_count) → SETOF int
+film_in_stock(p_film_id, p_store_id, OUT p_film_count) -> SETOF int
 It selects inventory_id from inventory where film_id = p_film_id AND store_id = p_store_id AND inventory_in_stock(inventory_id). The result is the ids of the copies of the film that are on the shelf of that store.
 
 film_not_in_stock(...)
 The same query with NOT inventory_in_stock(inventory_id). It returns the copies currently rented out.
 
-inventory_held_by_customer(p_inventory_id) → int
+inventory_held_by_customer(p_inventory_id) -> int
 SELECT customer_id INTO v_customer_id FROM rental WHERE return_date IS NULL AND inventory_id = p_inventory_id. It returns the customer who holds the copy, or NULL if nobody does.
 
-get_customer_balance(p_customer_id, p_effective_date) → numeric
+get_customer_balance(p_customer_id, p_effective_date) -> numeric
 It computes three values:
 - v_rentfees = SUM(film.rental_rate) over the customer's rentals with rental_date <= p_effective_date.
 - v_overfees = SUM(CASE WHEN (return_date - rental_date) > rental_duration * '1 day' THEN (extra time in days) ELSE 0 END).
 - v_payments = SUM(payment.amount) with payment_date <= p_effective_date.
-
 It returns v_rentfees + v_overfees - v_payments.
 
-rewards_report(min_monthly_purchases, min_dollar_amount_purchased) → SETOF customer
+rewards_report(min_monthly_purchases, min_dollar_amount_purchased) -> SETOF customer
 1. It validates that both parameters are > 0, otherwise RAISE EXCEPTION.
 2. It sets last_month_start := CURRENT_DATE - '3 month'::interval, then rebuilds that value as the first day of that month with to_date(...'-01').
 3. It sets last_month_end := LAST_DAY(last_month_start).
@@ -38,16 +32,15 @@ rewards_report(min_monthly_purchases, min_dollar_amount_purchased) → SETOF cus
 5. It inserts the customers whose payments in that month have SUM(amount) > min_dollar_amount_purchased AND COUNT(*) > min_monthly_purchases.
 6. It returns customer.* for those ids in a loop and drops the temp table.
 
-last_day(timestamptz) → date
+last_day(timestamptz) -> date
 This is an IMMUTABLE SQL function.
 - For December it builds (year+1)-01-01 minus 1 day.
 - For other months it builds year-(month+1)-01 minus 1 day.
 - The result is the last calendar day of the month of the input.
 
-
 === 2. Why rewards_report returns 0 rows, and the fix
 
-The variable is called last_month_start, but it is computed as CURRENT_DATE - '3 month'. Today (Nov 2026) that gives Aug 2026. The sample database only holds payments from 2007, so the payment_date BETWEEN last_month_start AND last_month_end filter matches nothing, the tmpCustomer table stays empty and the report is empty.
+The variable is called last_month_start, but it is computed as CURRENT_DATE - '3 month'. Today (December 2026) that points to September 2026. Our database only holds payments from 2017, so the payment_date BETWEEN last_month_start AND last_month_end filter matches nothing, the tmpCustomer table stays empty and the report is empty.
 
 Two smaller issues also reduce the result. The comparisons are strict (>) even though the parameters are named "min". And DATE(p.payment_date) BETWEEN ... wraps the column in a function, which blocks partition pruning and index use.
 
@@ -55,9 +48,7 @@ Fix (code at the end of this file):
 - The window is the month before the reference date, and the reference date defaults to the latest payment_date in the table. The optional third parameter p_reference_date overrides it.
 - Thresholds are >=.
 - The query is a half-open range on payment_date.
-
 SELECT * FROM rewards_report(1, 1.00) now returns customers.
-
 
 === 3. Functions that could be removed
 
@@ -65,11 +56,10 @@ SELECT * FROM rewards_report(1, 1.00) now returns customers.
 - film_not_in_stock: it is the mirror image of film_in_stock (same query with NOT) and is redundant, since one function with a flag would do.
 - inventory_held_by_customer: nothing in the schema calls it, and it adds little beyond a simple rental lookup.
 
-
 === 4. Functions that violate best practices
 
 - rewards_report
-  - It builds SQL by string concatenation ('... HAVING SUM(p.amount) > ' || min_dollar_amount_purchased) and runs it with EXECUTE, which is unnecessary and an injection risk pattern.
+  - It builds SQL by string concatenation ('... HAVING SUM(p.amount) > ' || min_dollar_amount_purchased) and runs it with EXECUTE, which is unnecessary and an injection-risk pattern.
   - It creates and drops a temp table on every call, which is slow and fails if the table already exists in the session.
   - It returns rows one by one with FOR ... RETURN NEXT.
   - It uses DATE(p.payment_date) in the filter, which is not index-friendly.
@@ -85,8 +75,7 @@ SELECT * FROM rewards_report(1, 1.00) now returns customers.
   - It misses a business rule (see section 5).
 - last_day: it relies on string concatenation and cast instead of date arithmetic.
 
-
-=== 5. get_customer_balance – business requirements
+=== 5. get_customer_balance - business requirements
 
 The comments in the function list four rules:
 1. Rental fees for all previous rentals.
@@ -105,7 +94,6 @@ The new version in the code section at the end of this file:
 - adds replacement_cost when overdue_days > rental_duration * 2 (my reading of rule 3: charged in addition to the rental and overdue fees).
 - subtracts payments up to the date and validates its inputs with RAISE EXCEPTION.
 
-
 === 6. group_concat and _group_concat
 
 _group_concat(text, text) is the state-transition function of an aggregate. It is a SQL, IMMUTABLE function that returns:
@@ -117,18 +105,15 @@ group_concat(text) is the aggregate created on top of it: CREATE AGGREGATE group
 
 It is used in views that list the actors or films of a film or actor, for example film_list and nicer_but_slower_film_list (actors of a film) and actor_info (films per category of an actor). In film_list it is group_concat(actor.first_name || ' ' || actor.last_name).
 
-
 === 7. last_updated
 
 It is a trigger function:
-
 NEW.last_update = CURRENT_TIMESTAMP;
 RETURN NEW;
 
 It is attached as BEFORE UPDATE ... FOR EACH ROW EXECUTE PROCEDURE last_updated() to the tables that have a last_update column: actor, address, category, city, country, customer, film, film_actor, film_category, inventory, language, rental, staff, store. Every UPDATE on those tables therefore refreshes last_update automatically. It does not fire on INSERT, where the column default is used.
 
-
-=== 8. tmpSQL in rewards_report – can EXECUTE be removed?
+=== 8. tmpSQL in rewards_report - can EXECUTE be removed?
 
 tmpSQL is a text variable that holds the SQL string for the statements that fill and drop tmpCustomer:
 - 'INSERT INTO tmpCustomer ... WHERE DATE(p.payment_date) BETWEEN ' || quote_literal(last_month_start) || ' AND ' || quote_literal(last_month_end) || ' ... HAVING SUM(p.amount) > ' || min_dollar_amount_purchased ...
@@ -137,7 +122,6 @@ tmpSQL is a text variable that holds the SQL string for the statements that fill
 Both are run with EXECUTE. Dynamic SQL was used because the temp table is created and dropped inside the function, and PL/pgSQL caches plans of static statements, which in old versions broke when the table was recreated.
 
 Yes, it can be rewritten without EXECUTE. The parameters can be used directly in a normal query, and the temp table is not needed: RETURN QUERY SELECT c.* FROM customer c WHERE c.customer_id IN (SELECT customer_id FROM payment WHERE payment_date >= v_start AND payment_date < v_end GROUP BY customer_id HAVING SUM(amount) >= $2 AND COUNT(*) >= $1). Nothing in the query structure varies (table names and columns are fixed), so only values are parameterised and static SQL is safe and faster. That is what the recreated function does.
-
 
 === 9. Functions that can return incorrect results
 
@@ -148,22 +132,22 @@ Yes, it can be rewritten without EXECUTE. The parameters can be used directly in
 - last_day: it is correct for valid dates, but it builds a string from EXTRACT output and casts it. Date arithmetic is the safer way.
 
 
-======================================================================
 TASK 6 - RECREATED FUNCTIONS (SQL code)
-======================================================================
 
 
-/* ---- get_customer_balance: implements ALL 4 business rules ------------
+/* 
    1) rental fees of all rentals up to the date
    2) $1 per overdue day
    3) if overdue by more than rental_duration*2 days -> add replacement_cost
    4) minus all payments made up to the date
-   (NOTE: signature must equal the existing one, check with \df; if yours
-   differs, CREATE OR REPLACE would create an overload instead.)          */
+   The signature is the same as the existing function, so CREATE OR REPLACE
+   replaces it (it does not create an overload).                          */
 CREATE OR REPLACE FUNCTION public.get_customer_balance(
         p_customer_id integer, p_effective_date timestamp with time zone)
 RETURNS numeric
 LANGUAGE plpgsql
+STABLE
+PARALLEL SAFE
 AS $$
 DECLARE
     v_rentfees numeric;
@@ -222,6 +206,7 @@ CREATE OR REPLACE FUNCTION public.rewards_report(
 RETURNS SETOF public.customer
 LANGUAGE plpgsql
 STABLE
+PARALLEL SAFE
 AS $$
 DECLARE
     v_ref   date;
@@ -257,8 +242,7 @@ BEGIN
 END;
 $$;
 
-
 -- Checks:
--- SELECT * FROM public.rewards_report(1, 1.00) LIMIT 5;        -- returns rows now
--- SELECT public.get_customer_balance(1, TIMESTAMPTZ '2007-06-01');
--- SELECT public.get_customer_balance(-1, now());               -- ERROR (expected)
+-- SELECT * FROM public.rewards_report(1, 1.00) LIMIT 5;          -- returns rows now
+-- SELECT public.get_customer_balance(1, TIMESTAMPTZ '2017-06-01'); -- a numeric balance
+-- SELECT public.get_customer_balance(-1, now());                  -- ERROR (expected)
