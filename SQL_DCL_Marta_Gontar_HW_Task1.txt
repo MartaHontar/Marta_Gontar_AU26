@@ -1,0 +1,123 @@
+﻿Task 1
+
+
+1. Existing users/roles and their permissions
+
+
+Query
+SELECT r.rolname, r.rolsuper, r.rolcanlogin, r.rolcreatedb, r.rolcreaterole, r.rolbypassrls,
+      r.rolconnlimit,
+      (SELECT string_agg(g.rolname, ', ')
+         FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+        WHERE m.member = r.oid) AS member_of
+FROM pg_roles r
+WHERE r.rolname !~ '^pg_'
+ORDER BY r.rolname;
+ 
+Result 
+
+
+rolname |rolsuper|rolcanlogin|rolcreatedb|rolcreaterole|rolbypassrls|rolconnlimit|member_of|
+--------+--------+-----------+-----------+-------------+------------+------------+---------+
+postgres|true    |true       |true       |true         |true        |          -1|         |
+
+
+Interpretation
+For now, the only role that exists in this database is the superuser postgres, which means that this role can do any operations with the database. There are no other roles, thus, to do any operations with data, a person needs to login from the superuser position, which can cause troubles when some roles should not have access to some tables. For example, a junior can make some mistake that can cause business huge losses, which could be prevented.
+
+
+2. Table-level privileges
+
+
+Query 
+
+
+SELECT relowner::regrole AS owner,
+      count(*) AS tables,
+      count(*) FILTER (WHERE relacl IS NOT NULL) AS tables_with_grants
+FROM pg_class
+WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+GROUP BY relowner;
+
+
+Result 
+
+
+owner   |tables|tables_with_g
+--------+------+-------------
+postgres|    22|             
+
+
+Interpretation
+All 71 tables are owned by postgres with the default ACL and no table has a grant to anyone else. The tables are closed, but only because nobody else exists.
+
+
+3. Any existing row-level security policies
+
+
+Query 
+
+
+SELECT (SELECT count(*) FROM pg_policies)            AS policies,
+      count(*) FILTER (WHERE relrowsecurity)        AS tables_with_rls,
+      count(*)                                      AS tables
+FROM pg_class
+WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p');
+
+
+Result 
+policies|tables_with_rls|tables|
+--------+---------------+------+
+       0|              0|    22|
+
+
+Interpretation
+Policies do not exist right now and row-level security is not enabled.
+
+
+4. Database-level settings like connection limits or authentication methods
+
+
+Query 
+
+
+SELECT d.datname,
+      d.datconnlimit                                  AS connection_limit,   
+      d.datacl                                        AS database_acl,     
+      (SELECT string_agg(DISTINCT type || ' ' || auth_method, 
+                         ORDER BY type || ' ' || auth_method)
+         FROM pg_hba_file_rules)                      AS authentication_methods,
+      current_setting('password_encryption')          AS password_encryption,
+      current_setting('ssl')                          AS ssl,
+      current_setting('listen_addresses')             AS listen_addresses
+FROM pg_database d
+WHERE d.datname = current_database();
+
+
+Result 
+
+
+datname  |connection_limit|database_acl|authentication_methods                 |password_encryption|ssl|listen_addresses|
+---------+----------------+------------+---------------------------------------+-------------------+---+----------------+
+dvdrental|              -1|NULL        |host scram-sha-256, local scram-sha-256|scram-sha-256      |off|*               |
+
+
+Interpretation
+As can be seen from the result, connection_limit=-1, meaning that the database has unlimited connections. database_acl is empty, so the public has connected and temporary on the database . Authentication is standard : scam-sha-256 only from loopback, ssl is on, listen_addresses is localhost. Connection logging is not enabled.
+
+
+Main risks found:
+1. Everything depends on the superuser
+2. No roles and no row-level security 
+3. Any role can connect to the database 
+4. No connection limits and no connection logging
+
+
+ Whether it is sufficient or risky.
+The overall situation is rather risky with all the risks listed. The database will not be suitable for the real world business operations in this condition.
+
+
+Improvement suggestion
+
+
+Do the role-based access control with the principle of least privilege and with row-level security. Write a guest list so that all the people in the server would not have access to it and provide connection and login limitations.

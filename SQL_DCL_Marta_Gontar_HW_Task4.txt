@@ -1,0 +1,46 @@
+﻿1. How can one restrict access to certain columns of a database table?
+GRANT SELECT (column1, column2) ON table
+Example: a support employee may see a customer's name and email, but not the address or the active flag. 
+CREATE ROLE support_agent LOGIN PASSWORD 'support_pwd';
+GRANT CONNECT ON DATABASE dvdrental TO support_agent;
+GRANT USAGE ON SCHEMA public TO support_agent;
+GRANT SELECT (customer_id, first_name, last_name, email) ON customer TO support_agent;
+SET ROLE support_agent;
+SELECT first_name, last_name, email FROM customer;   -- works
+SELECT address_id FROM customer;                     -- ERROR 42501
+SELECT * FROM customer;                              -- ERROR 42501
+RESET ROLE;
+Real example: A bank's call-center staff see the last four digits of a card, but never the full number or CVV. 
+
+
+2. What is the difference between user identification and user authentication?
+Identification- who the user says they are.
+Authentication - check if who they claim they are is true.
+-- Identification
+CREATE ROLE client_mary_smith LOGIN;
+-- Authentication
+ALTER ROLE client_mary_smith PASSWORD 'client_mary_smith_pwd';
+Real example: At an ATM, inserting your card identifies you and entering the PIN authenticates you. 
+3. What are the recommended authentication protocols for PostgreSQL?
+ Scram-sha-256 is the recommended password method and the default for new clusters. The database never keeps your password. It keeps a hard-to-reverse, hard-to-guess scrambled version, and that's enough to tell whether you typed the right one. 
+SET password_encryption = 'scram-sha-256';
+ALTER ROLE client_mary_smith PASSWORD 'client_mary_smith_pwd';
+SELECT rolname, left(rolpassword, 14) FROM pg_authid WHERE rolname = 'client_mary_smith';
+Real example: A company with Active Directory configures PostgreSQL with gss, so analysts log in with their Windows credentials and no password is stored in the database. 
+4. What is proxy authentication in PostgreSQL and what is it for? Why does it make the previously discussed role-based access control easier to implement? 
+Proxy authentication is when the program logs in as itself, then acts on behalf of a customer. 
+It lets you build the access rules once per role, instead of once per person, and it removes the need to give every person their own database login. 
+
+
+-- One login account for the web application
+CREATE ROLE app_proxy LOGIN PASSWORD 'app_proxy_pwd' NOINHERIT;
+-- Allowed to switch into the customer role
+GRANT client_mary_smith TO app_proxy;
+-- The app logs in as app_proxy; after Mary authenticates in the web UI:
+SET ROLE client_mary_smith;
+SELECT count(*) FROM rental;    --only Mary's rows
+SELECT * FROM staff;            -- ERROR 42501
+RESET ROLE;                     -- back to app_proxy
+
+
+Real example: An online DVD store's web app connects through PgBouncer with one pooled account, and after the customer logs in on the website
