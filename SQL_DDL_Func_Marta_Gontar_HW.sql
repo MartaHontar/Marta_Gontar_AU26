@@ -364,4 +364,4 @@ END $$;
 
 
 -- Example of data that must not appear in the current-quarter view:
--- a payment dated 2007-02-15, or a category with no current-quarter payment.
+-- a payment dated 2017-02-15, or a category with no current-quarter payment.
