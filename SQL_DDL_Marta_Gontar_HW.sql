@@ -1,4 +1,9 @@
 /*
+Subway database: physical model (PostgreSQL), DDL + sample data + checks.
+Run with psql (the script uses the psql meta-commands \gexec and \connect), for example:
+  psql -U postgres -d postgres -f subway_schema.sql
+Connect first to any existing database (e.g. postgres); the script creates subway_db itself.
+
 Changes compared with the logical model (diagram updated accordingly)
 1. record_ts DATE NOT NULL DEFAULT current_date is added to every table. It is a
    technical audit column that depends only on its own row's key, so it is outside the 3NF analysis.
@@ -6,6 +11,10 @@ Changes compared with the logical model (diagram updated accordingly)
    Same range and behaviour, but it is the SQL standard and rejects manual ids. With SERIAL an
    explicit id does not advance the sequence, so a later generated id fails with a duplicate key.
 3. Every business date/timestamp column has CHECK (date > 2000-01-01).
+4. Two GENERATED ALWAYS AS (...) STORED columns: track_segment.length_km (from length_m) and
+   maintenance_work_order.planned_duration (from planned_start and planned_end). They are derived
+   values computed by the database, so they cannot disagree with their source columns and are
+   not an update anomaly in the 3NF sense.
 No other tables, columns or relations were added.
 
 Why the DDL order matters
@@ -35,6 +44,8 @@ Data type choices and the risk of the alternatives
 - codes/names VARCHAR(n), not CHAR(n): CHAR pads with spaces, so 'M1' <> 'M1  ' in some
   comparisons. Too small an n rejects valid names, unlimited TEXT hides bad data.
 - capacity, length_m, validity_hours INTEGER: whole numbers only, range CHECKs work.
+- length_km NUMERIC(8,3), planned_duration INTERVAL: generated columns; NUMERIC keeps kilometres
+  exact (no float rounding), INTERVAL keeps the duration as a real time span, not a text.
 - can_enter/can_exit BOOLEAN, not 'Y'/'N' or 0/1, which would accept 'yes', 'maybe' or 2.
 
 Data loading
@@ -52,10 +63,22 @@ Data loading
   The result of the load is checked once, in section 5.
 */
 
+-- 00. DATABASE
+-- Run with psql, connected to any existing database (e.g. postgres).
+-- CREATE DATABASE cannot run inside a transaction or a DO block, and PostgreSQL has no
+-- "CREATE DATABASE IF NOT EXISTS". So the statement is generated only when the database is
+-- missing, and \gexec then executes the generated text. On a rerun the SELECT returns no row
+-- and nothing is executed.
+SELECT 'CREATE DATABASE subway_db'
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'subway_db')
+\gexec
+
+-- Switch the session to the new database; everything below is created inside subway_db.
+\connect subway_db
+
 -- 0. SCHEMA AND EXTENSION
--- CREATE SCHEMA creates a namespace inside the database we are connected to; it does NOT create
--- a database. The script assumes the target database already exists (CREATE DATABASE is done
--- beforehand, outside this script) and that we are connected to it.
+-- CREATE SCHEMA creates a namespace inside the database we are connected to (subway_db, created
+-- and selected in section 00); it does NOT create a database.
 -- Both objects are created in one transaction: the tables of section 1 need both, so either both
 -- exist or neither. DDL is transactional in PostgreSQL, so a failure undoes both.
 -- IF NOT EXISTS makes a rerun harmless (it does not check that an existing schema is the same).
@@ -63,14 +86,14 @@ BEGIN;
 
 CREATE SCHEMA IF NOT EXISTS subway;
 -- CREATE SCHEMA only creates a namespace (a folder for tables) inside the database we are
--- already connected to. It does NOT create a database; CREATE DATABASE is run beforehand.
+-- already connected to. It does NOT create a database; the database is created in section 00.
 
 -- btree_gist is needed for EXCLUDE constraints that combine "=" on an integer with "&&" on a period.
 CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 COMMIT;
 
--- 1. TABLES (parents first) WITH PK, FK, DEFAULT, CHECK, UNIQUE, NOT NULL, EXCLUDE
+-- 1. TABLES (parents first) WITH PK, FK, DEFAULT, CHECK, UNIQUE, NOT NULL, EXCLUDE, GENERATED
 -- The 18 tables are created in one transaction because they form one logical model: a model with
 -- missing tables cannot be used. If any statement fails, PostgreSQL rolls the whole block back and
 -- no table of this block exists, so the script can simply be fixed and run again.
@@ -188,6 +211,9 @@ CREATE TABLE IF NOT EXISTS subway.track_segment (
   from_station_id     INTEGER NOT NULL,
   to_station_id       INTEGER NOT NULL,
   length_m            INTEGER NOT NULL,
+  -- Derived value: kilometres computed from length_m by the database (stored on disk, recomputed
+  -- on every change of length_m), so the two columns can never disagree. It cannot be written to.
+  length_km           NUMERIC(8, 3) GENERATED ALWAYS AS (ROUND(length_m / 1000.0, 3)) STORED,
   in_service_date     DATE    NOT NULL,
   out_of_service_date DATE,
   CONSTRAINT pk_track_segment PRIMARY KEY (track_segment_id),
@@ -313,6 +339,9 @@ CREATE TABLE IF NOT EXISTS subway.maintenance_work_order (
   track_segment_id    INTEGER,
   planned_start       TIMESTAMPTZ NOT NULL,
   planned_end         TIMESTAMPTZ NOT NULL,
+  -- Derived value: planned duration computed by the database from the two planned timestamps
+  -- (stored, recomputed when either timestamp changes). It cannot be written to.
+  planned_duration    INTERVAL GENERATED ALWAYS AS (planned_end - planned_start) STORED,
   actual_start        TIMESTAMPTZ,
   actual_end          TIMESTAMPTZ,
   order_status        VARCHAR(20) NOT NULL DEFAULT 'PLANNED',
@@ -392,6 +421,17 @@ CREATE TABLE IF NOT EXISTS subway.work_order_status_history (
   CONSTRAINT chk_wo_hist_changed_2000 CHECK (changed_at > TIMESTAMPTZ '2000-01-01 00:00:00+00'),
   CONSTRAINT chk_wo_hist_status    CHECK (order_status IN ('PLANNED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'))
 );
+
+COMMIT;
+
+-- 1b. Upgrade path for a database created with the OLD script (tables already exist, so
+-- CREATE TABLE IF NOT EXISTS above skipped them). On a fresh database these are no-ops.
+BEGIN;
+
+ALTER TABLE subway.track_segment
+  ADD COLUMN IF NOT EXISTS length_km NUMERIC(8, 3) GENERATED ALWAYS AS (ROUND(length_m / 1000.0, 3)) STORED;
+ALTER TABLE subway.maintenance_work_order
+  ADD COLUMN IF NOT EXISTS planned_duration INTERVAL GENERATED ALWAYS AS (planned_end - planned_start) STORED;
 
 COMMIT;
 
@@ -571,6 +611,8 @@ COMMIT;
 -- unique index on UPPER(column) or the citext type would be used instead.
 -- Why no RETURNING: no later statement uses the returned ids (children are found by business key),
 -- so RETURNING would only print result sets nobody reads. Row counts are checked in section 5.
+-- Generated columns (length_km, planned_duration) are never listed in the INSERT column lists:
+-- the database computes them.
 -- Each block below is its own transaction: a parent and the children that depend on it are loaded
 -- together; if one statement fails, that block is rolled back (nothing half-loaded) and blocks that
 -- were already committed stay valid because they never depend on later blocks.
@@ -647,6 +689,7 @@ JOIN subway.line    l ON UPPER(l.line_code)    = UPPER(v.line_code)
 JOIN subway.station s ON UPPER(s.station_name) = UPPER(v.station_name)
 ON CONFLICT DO NOTHING;   -- also covers the second UNIQUE and the EXCLUDE constraints
 
+-- length_km is not listed: it is generated from length_m.
 INSERT INTO subway.track_segment (from_station_id, to_station_id, length_m, in_service_date)
 SELECT sf.station_id, st.station_id, v.length_m, v.in_service
 FROM (VALUES
@@ -815,6 +858,7 @@ BEGIN;
 
 -- One statement for the three asset kinds: LEFT JOINs leave the two unused asset columns NULL,
 -- and CHECK chk_wo_one_asset guarantees exactly one is filled.
+-- planned_duration is not listed: it is generated from planned_start and planned_end.
 INSERT INTO subway.maintenance_work_order
   (maintenance_type_id, train_id, station_id, track_segment_id, planned_start, planned_end, note)
 SELECT mt.maintenance_type_id, tr.train_id, st.station_id, sg.track_segment_id,
@@ -922,3 +966,12 @@ JOIN subway.line             l   ON l.line_id = sv.line_id
 JOIN subway.service_pattern  sp  ON sp.service_pattern_id = t.service_pattern_id
 JOIN subway.train            trn ON trn.train_id = tr.train_id
 ORDER BY tr.service_date, l.line_code, t.direction;
+
+-- 5.3 Generated columns are filled: length_km = length_m / 1000, planned_duration = end - start.
+SELECT track_segment_id, length_m, length_km
+FROM subway.track_segment
+ORDER BY track_segment_id;
+
+SELECT work_order_id, planned_start, planned_end, planned_duration
+FROM subway.maintenance_work_order
+ORDER BY work_order_id;
