@@ -361,7 +361,7 @@ BEGIN
 
     DELETE FROM public.film WHERE film_id = v_id;
 END $$;
-SELECT * FROM public.get_sales_revenue_by_category_qtr(NULL);
+
 
 -- Example of data that must not appear in the current-quarter view:
 -- a payment dated 2007-02-15, or a category with no current-quarter payment.
